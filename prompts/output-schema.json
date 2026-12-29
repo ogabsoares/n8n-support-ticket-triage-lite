@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://support-triage-kit.local/schemas/triage-output-v1.json",
+  "title": "Support Ticket Triage & Draft Reply Output",
+  "description": "Strict JSON schema returned by the LLM classification and draft reply step.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "category",
+    "urgency",
+    "sentiment",
+    "language",
+    "summary",
+    "draft_subject",
+    "suggested_reply",
+    "confidence",
+    "needs_human_escalation"
+  ],
+  "properties": {
+    "category": {
+      "type": "string",
+      "enum": [
+        "billing",
+        "technical_bug",
+        "account_access",
+        "order_shipping",
+        "refund_cancellation",
+        "feature_request",
+        "general_inquiry",
+        "other"
+      ]
+    },
+    "urgency": {
+      "type": "string",
+      "enum": [
+        "P1",
+        "P2",
+        "P3",
+        "P4"
+      ],
+      "description": "P1=Critical, P2=High, P3=Normal, P4=Low"
+    },
+    "sentiment": {
+      "type": "string",
+      "enum": [
+        "angry",
+        "frustrated",
+        "neutral",
+        "positive"
+      ]
+    },
+    "language": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 12,
+      "description": "BCP-47 / ISO language code of the customer message (e.g., en, pt-BR, es)"
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 160,
+      "description": "One-line summary of the ticket for triage logs and Slack/Telegram alerts"
+    },
+    "draft_subject": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 140,
+      "description": "Email subject line for the draft reply, starting with Re:"
+    },
+    "suggested_reply": {
+      "type": "string",
+      "minLength": 20,
+      "description": "Human-reviewable draft reply written in the customer's language; never auto-sent"
+    },
+    "confidence": {
+      "type": "string",
+      "enum": [
+        "high",
+        "medium",
+        "low"
+      ]
+    },
+    "needs_human_escalation": {
+      "type": "boolean",
+      "description": "True when a human should review urgently before any reply goes out"
+    }
+  }
+}

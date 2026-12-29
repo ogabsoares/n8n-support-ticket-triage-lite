@@ -1,0 +1,267 @@
+{
+  "name": "Support Ticket Triage (Free Lite Edition v1.0.1)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Support Ticket Triage — Free Lite Edition\nThis free workflow classifies incoming support emails by **category, urgency (P1–P4), sentiment, language, and summary**, and logs them to **Google Sheets**.",
+        "height": 180,
+        "width": 720,
+        "color": 4
+      },
+      "id": "lite-sticky-1",
+      "name": "Note: Lite Edition Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -360,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "readStatus": "unread"
+        },
+        "options": {}
+      },
+      "id": "lite-gmail-trigger",
+      "name": "Gmail Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -320,
+        360
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "REPLACE_WITH_YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail Account (Replace Me)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "support-triage-lite",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "lite-webhook-trigger",
+      "name": "Webhook Trigger (Testing)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -320,
+        540
+      ],
+      "webhookId": "support-triage-lite-v1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize incoming ticket from Gmail Trigger, IMAP Trigger, or Webhook Trigger\nconst items = $input.all();\nconst normalized = [];\n\nfor (const item of items) {\n  const d = item.json || {};\n  const bodyObj = d.body && typeof d.body === \"object\" ? d.body : d;\n\n  // Detect source\n  let source = \"webhook\";\n  if (d.labelIds || d.threadId || d.snippet !== undefined) {\n    source = \"gmail\";\n  } else if (d.from && (d.textPlain !== undefined || d.textHtml !== undefined || d.metadata)) {\n    source = \"imap\";\n  }\n\n  // Extract sender name and email\n  const rawFrom =\n    bodyObj.sender_email ||\n    bodyObj.from_email ||\n    d.from?.value?.[0]?.address ||\n    (typeof d.from === \"string\" ? d.from : \"\") ||\n    d.From ||\n    \"unknown@example.com\";\n\n  let senderEmail = String(rawFrom).trim();\n  let senderName = bodyObj.sender_name || d.from?.value?.[0]?.name || \"\";\n\n  const angleMatch = senderEmail.match(/^(.*?)<([^>]+)>$/);\n  if (angleMatch) {\n    if (!senderName) senderName = angleMatch[1].replace(/[\"']/g, \"\").trim();\n    senderEmail = angleMatch[2].trim();\n  }\n  if (!senderName) {\n    senderName = senderEmail.split(\"@\")[0] || \"Customer\";\n  }\n\n  const subject = String(\n    bodyObj.subject || d.subject || d.Subject || \"(No Subject)\"\n  ).trim();\n\n  const rawBody = String(\n    bodyObj.body ||\n      bodyObj.message ||\n      bodyObj.text ||\n      d.textPlain ||\n      d.text ||\n      d.snippet ||\n      \"\"\n  );\n\n  // Clean quoted threads & cap length to control LLM token cost\n  const cleanedBody = rawBody\n    .replace(/\\r\\n/g, \"\\n\")\n    .split(/\\nOn .* wrote:\\n|\\n-----Original Message-----/i)[0]\n    .replace(/\\n{3,}/g, \"\\n\\n\")\n    .trim()\n    .slice(0, 6000);\n\n  const lowerEmail = senderEmail.toLowerCase();\n  const isAutomatedBounce =\n    lowerEmail.includes(\"mailer-daemon\") ||\n    lowerEmail.includes(\"postmaster@\") ||\n    lowerEmail.includes(\"no-reply@accounts.google.com\");\n\n  const ticketId =\n    bodyObj.ticket_id ||\n    d.id ||\n    `TKT-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;\n\n  normalized.push({\n    json: {\n      ticket_id: String(ticketId),\n      received_at: bodyObj.received_at || d.date || new Date().toISOString(),\n      source,\n      sender_name: senderName,\n      sender_email: senderEmail,\n      subject,\n      body: cleanedBody,\n      thread_id: d.threadId || bodyObj.thread_id || \"\",\n      message_id: d.id || d.messageId || bodyObj.message_id || \"\",\n      is_automated_bounce: isAutomatedBounce,\n    },\n  });\n}\n\nreturn normalized.filter((i) => !i.json.is_automated_bounce);"
+      },
+      "id": "lite-normalize",
+      "name": "Normalize Incoming Ticket",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -60,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build classification-only LLM request (Lite Edition — triage only, no draft replies)\nconst ticket = $input.first().json;\n\nconst systemPrompt = `You are a customer support triage classifier.\nReturn ONLY a valid JSON object with these exact keys:\n{\n  \"category\": \"billing | technical_bug | account_access | order_shipping | refund_cancellation | feature_request | general_inquiry | other\",\n  \"urgency\": \"P1 | P2 | P3 | P4\",\n  \"sentiment\": \"angry | frustrated | neutral | positive\",\n  \"language\": \"ISO language code such as en or pt-BR\",\n  \"summary\": \"One concise sentence (max 160 chars)\"\n}`;\n\nconst userMessage = `From: ${ticket.sender_name} <${ticket.sender_email}>\nSubject: ${ticket.subject}\nMessage:\n${ticket.body}`;\n\nreturn [\n  {\n    json: {\n      ...ticket,\n      llm_request_body: {\n        model: \"gpt-6-luna\",\n        reasoning_effort: \"none\",\n        temperature: 0.2,\n        response_format: { type: \"json_object\" },\n        messages: [\n          { role: \"system\", content: systemPrompt },\n          { role: \"user\", content: userMessage },\n        ],\n      },\n    },\n  },\n];"
+      },
+      "id": "lite-build-llm",
+      "name": "Build Classification Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        180,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.llm_request_body) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "lite-llm-http",
+      "name": "OpenAI Classify Ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        420,
+        440
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_WITH_YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI API Key (Replace Me)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse & validate classification JSON (Lite Edition)\nconst ticket = $(\"Build Classification Prompt\").first().json;\nconst raw = $input.first().json || {};\n\nconst VALID_CATEGORIES = new Set([\n  \"billing\", \"technical_bug\", \"account_access\", \"order_shipping\",\n  \"refund_cancellation\", \"feature_request\", \"general_inquiry\", \"other\"\n]);\nconst VALID_URGENCIES = new Set([\"P1\", \"P2\", \"P3\", \"P4\"]);\nconst VALID_SENTIMENTS = new Set([\"angry\", \"frustrated\", \"neutral\", \"positive\"]);\n\nconst contentText = raw.choices?.[0]?.message?.content || (raw.category ? JSON.stringify(raw) : \"\");\nlet parsed = {};\ntry {\n  parsed = JSON.parse(String(contentText).trim().replace(/^\\`\\`\\`(?:json)?\\s*/i, \"\").replace(/\\s*\\`\\`\\`$/i, \"\"));\n} catch {\n  parsed = {};\n}\n\nconst category = VALID_CATEGORIES.has(String(parsed.category || \"\").toLowerCase())\n  ? String(parsed.category).toLowerCase()\n  : \"other\";\nconst urgency = VALID_URGENCIES.has(String(parsed.urgency || \"\").toUpperCase())\n  ? String(parsed.urgency).toUpperCase()\n  : \"P3\";\nconst sentiment = VALID_SENTIMENTS.has(String(parsed.sentiment || \"\").toLowerCase())\n  ? String(parsed.sentiment).toLowerCase()\n  : \"neutral\";\n\nreturn [\n  {\n    json: {\n      ticket_id: ticket.ticket_id,\n      received_at: ticket.received_at,\n      source: ticket.source,\n      sender_name: ticket.sender_name,\n      sender_email: ticket.sender_email,\n      subject: ticket.subject,\n      category,\n      urgency,\n      sentiment,\n      language: String(parsed.language || \"en\").slice(0, 12),\n      summary: String(parsed.summary || ticket.subject).slice(0, 160),\n      status: \"Triaged\",\n    },\n  },\n];"
+      },
+      "id": "lite-parse",
+      "name": "Parse Classification JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Tickets",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ticket_id": "={{ $json.ticket_id }}",
+            "received_at": "={{ $json.received_at }}",
+            "source": "={{ $json.source }}",
+            "sender_name": "={{ $json.sender_name }}",
+            "sender_email": "={{ $json.sender_email }}",
+            "subject": "={{ $json.subject }}",
+            "category": "={{ $json.category }}",
+            "urgency": "={{ $json.urgency }}",
+            "sentiment": "={{ $json.sentiment }}",
+            "language": "={{ $json.language }}",
+            "summary": "={{ $json.summary }}",
+            "status": "={{ $json.status }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "lite-sheets",
+      "name": "Log Ticket to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        900,
+        440
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "REPLACE_WITH_YOUR_GOOGLE_SHEETS_CREDENTIAL_ID",
+          "name": "Google Sheets Account (Replace Me)"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Gmail Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Incoming Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger (Testing)": {
+      "main": [
+        [
+          {
+            "node": "Normalize Incoming Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Incoming Ticket": {
+      "main": [
+        [
+          {
+            "node": "Build Classification Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Classification Prompt": {
+      "main": [
+        [
+          {
+            "node": "OpenAI Classify Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Classify Ticket": {
+      "main": [
+        [
+          {
+            "node": "Parse Classification JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Classification JSON": {
+      "main": [
+        [
+          {
+            "node": "Log Ticket to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "10000000-0000-4000-8000-000000000002",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
